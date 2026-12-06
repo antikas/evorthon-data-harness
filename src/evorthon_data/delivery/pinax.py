@@ -947,19 +947,20 @@ class PinaxContractProjector:
         until the repository lists a prefix for it. The prefixes added are the record
         prefixes of the declared use cases with notes still to write; every
         prefix already listed is kept, and a list that already covers them is
-        not rewritten.
+        not rewritten. A reported list is trusted only once the command shows it
+        offers the policy, so a covering list never bypasses that check.
         """
         needed = self._pending_note_prefixes(state, read, item_ids)
         if not needed:
             return
         existing = _note_reference_prefixes(state)
-        if existing is not None and _uncovered(needed, existing) == ():
-            return
         if not self._governs_note_references(repository):
             if existing is not None:
                 raise PinaxProjectionError(
                     "Pinax reports a note-reference policy its public command does not offer"
                 )
+            return
+        if existing is not None and _uncovered(needed, existing) == ():
             return
         prefixes = (*(existing or ()), *_uncovered(needed, existing or ()))
         self._json(

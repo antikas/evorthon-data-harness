@@ -1520,13 +1520,38 @@ def test_a_governing_release_keeps_every_listed_prefix_and_adds_only_the_uncover
     assert runner.policy_events == 1
 
 
-def test_a_governing_release_whose_list_already_admits_the_references_is_not_asked_anything(tmp_path):
+def test_a_governing_release_whose_list_already_admits_the_references_is_only_asked_its_commands(tmp_path):
     runner = FakePinax(governs=True, note_ref_policy={"event_id": "owner", "prefixes": ["koine://use-case/"]})
     projector = PinaxContractProjector(runner, actor=ACTOR)
 
-    projector.project((remedy_scope(),), repository=tmp_path)
+    result = projector.project((remedy_scope(),), repository=tmp_path)
 
+    assert [command for command in runner.calls if command[0] in {"--help", "policy"}] == [
+        ("--help",),
+        ("policy", "note-refs", "--help"),
+    ]
+    assert runner.policy_events == 0
+    assert runner.note_ref_policy == {"event_id": "owner", "prefixes": ["koine://use-case/"]}
+    projected = deepcopy(runner.state)
+
+    runner.calls.clear()
+    assert projector.project((remedy_scope(),), repository=tmp_path) == result
     assert not [command for command in runner.calls if command[0] in {"--help", "policy"}]
+    assert runner.state == projected
+    assert runner.policy_events == 0
+
+
+def test_a_reported_policy_already_covering_the_notes_is_refused_when_the_command_does_not_offer_it(tmp_path):
+    runner = FakePinax(note_ref_policy={"event_id": "owner", "prefixes": ["koine://use-case/"]})
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match="does not offer"):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls[-1] == ("--help",)
+    assert not [command for command in runner.commands if command[0] in {"add", "note", "dep", "block", "policy"}]
+    assert not runner.items and not runner.notes
+    assert runner.policy_events == 0
     assert runner.note_ref_policy == {"event_id": "owner", "prefixes": ["koine://use-case/"]}
 
 

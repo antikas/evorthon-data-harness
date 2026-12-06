@@ -570,7 +570,7 @@
     },
     {
       "path": "src/evorthon_data/delivery/pinax.py",
-      "sha256": "48a9a72f1f8f90e52088ccdbb0a9caaf129e866856ebe9a832d33669da31ebbe"
+      "sha256": "9ca66e5757059ef182f7d61fe37f3574ab8186b83027e415f928cf614a50c1a1"
     },
     {
       "path": "src/evorthon_data/dependencies.py",
@@ -1214,7 +1214,7 @@
     },
     {
       "path": "tests/product/test_pinax_projection.py",
-      "sha256": "e07b4128b93b35909ab404b1dcefb819409d31cac43a223eb780049170295134"
+      "sha256": "5638c450a266fa724140432d6f1c57371f4ddd23932876c6156dcf98ec7a66b9"
     },
     {
       "path": "tests/product/test_proof_customer_service.py",
@@ -1325,5 +1325,5 @@
   "provisional": false,
   "schema": "evorthon.public-inventory.v2",
   "source_commit": "unknown",
-  "tree_digest": "eca7219e6ce08bab3977a034584275b79919d84e24299e5c8decd47b1e6d1249"
+  "tree_digest": "7340553225d08e763ebe3282f16227ae0837c4e6012af87843e6494f5c8c339a"
 }
