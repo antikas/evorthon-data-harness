@@ -8,8 +8,11 @@ command so each one is shown to happen before the tracker is touched.
 # evorthon-verifies: EVD-README-015
 # evorthon-verifies: EVD-README-007
 import json
+import os
+import re
 import shutil
 import subprocess
+import sys
 from copy import deepcopy
 from dataclasses import replace
 from enum import Enum
@@ -18,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from evorthon_data.boundary_patterns import LOGICAL_REFERENCE_SCHEME
 from evorthon_data.delivery.pinax import (
     CAPTION_LIMIT,
     CHANGED_REASON,
@@ -349,10 +353,59 @@ class RefusingRunner:
         raise AssertionError(f"the projection must refuse before any tracker command: {arguments!r}")
 
 
-class FakePinax:
-    """A fake released command: items, typed edges, notes and status folded in memory."""
+FLOOR_COMMANDS = (
+    "{init,add,claim,status,done,block,park,priority,annul,dep,ready,next,verify,note,"
+    "metrics,report,dispatch,replay,board,overview,registry,reconcile,doctor}"
+)
+CURRENT_COMMANDS = (
+    "{init,add,claim,status,done,block,park,decide,release,policy,priority,annul,dep,ready,"
+    "next,verify,note,metrics,report,dispatch,replay,board,web,overview,registry,reconcile,doctor}"
+)
+FLOOR_HELP = (
+    f"usage: pinax [-h] [--root PATH]\n             {FLOOR_COMMANDS} ...\n\n"
+    f"Pinax - Git-native build tracker\n\npositional arguments:\n  {FLOOR_COMMANDS}\n"
+)
+CURRENT_HELP = (
+    f"usage: pinax [-h] [--root PATH] [--version]\n             {CURRENT_COMMANDS} ...\n\n"
+    f"Pinax - Git-native build tracker\n\npositional arguments:\n  {CURRENT_COMMANDS}\n"
+)
+NOTE_REFS_HELP = (
+    "usage: pinax policy note-refs [-h] [--prefix TEXT] [--actor ACTOR] [--offline]\n"
+    "                              [--json]\n\noptions:\n  -h, --help     show this help message and exit\n"
+    "  --prefix TEXT  One prefix, without whitespace; repeat for each, at least one\n"
+    "  --actor ACTOR  Actor string (role@handle)\n  --offline      Skip fetch and push\n"
+    "  --json         Output JSON\n"
+)
+UNRELATED_PREFIX = LOGICAL_REFERENCE_SCHEME + "glossary/"
 
-    def __init__(self, *, items=None, edges=None, notes=None, fail_block_once=False):
+
+def record_prefix(use_case_id: str, remainder: str = "readiness") -> str:
+    return f"koine://use-case/{use_case_id}/{remainder}/"
+
+
+class FakePinax:
+    """A fake released command: items, typed edges, notes and status folded in memory.
+
+    ``governs`` makes it the Pinax version that lists note-reference prefixes and
+    refuses a note under no listed prefix; without it, it is the floor release,
+    which offers no policy command. ``calls`` holds every argument vector in
+    order; ``commands`` holds only the tracker operations, leaving out the help
+    reads that discover the command surface.
+    """
+
+    def __init__(
+        self,
+        *,
+        items=None,
+        edges=None,
+        notes=None,
+        fail_block_once=False,
+        governs=False,
+        note_ref_policy=None,
+        help_text=None,
+        note_refs_help=NOTE_REFS_HELP,
+    ):
+        self.calls: list[tuple[str, ...]] = []
         self.commands: list[tuple[str, ...]] = []
         self.items: dict[str, dict] = dict(items or {})
         self.edges: dict[str, list[list[str]]] = {
@@ -362,9 +415,24 @@ class FakePinax:
         self.next_item = 1
         self.board_calls = 0
         self.fail_block_once = fail_block_once
+        self.governs = governs
+        self.note_ref_policy = deepcopy(note_ref_policy)
+        self.help_text = help_text if help_text is not None else (CURRENT_HELP if governs else FLOOR_HELP)
+        self.note_refs_help = note_refs_help
+        self.policy_events = 0
 
     @property
     def state(self) -> dict:
+        state = self._state()
+        if self.note_ref_policy is not None:
+            state["note_ref_policy"] = self.note_ref_policy
+        return state
+
+    def set_note_refs(self, prefixes: list[str]) -> None:
+        self.policy_events += 1
+        self.note_ref_policy = {"event_id": f"policy-{self.policy_events}", "prefixes": prefixes}
+
+    def _state(self) -> dict:
         return {
             "ergon": {"actor": ACTOR, "created_at": "2026-09-03T00:00:00Z"},
             "phases": {
@@ -386,11 +454,28 @@ class FakePinax:
         self.items[item_id] = {"id": item_id, "title": title, "status": status}
         return item_id
 
+    def record(self, command: tuple[str, ...]) -> None:
+        self.calls.append(command)
+        if "--help" not in command:
+            self.commands.append(command)
+
     def run(self, arguments, *, repository):
         command = tuple(arguments)
-        self.commands.append(command)
+        self.record(command)
         if command[0] == "init":
             return ""
+        if command == ("--help",):
+            return self.help_text
+        if command[0] == "policy":
+            if not self.governs:
+                raise PinaxProjectionError("Pinax command failed: invalid choice: 'policy'")
+            if command == ("policy", "note-refs", "--help"):
+                return self.note_refs_help
+            if command[1] == "note-refs":
+                self.set_note_refs(
+                    [command[index + 1] for index, part in enumerate(command) if part == "--prefix"]
+                )
+                return json.dumps({"type": "policy.note_ref_prefixes_set"})
         if command == ("board", "--json"):
             self.board_calls += 1
             self.on_board()
@@ -404,6 +489,9 @@ class FakePinax:
             self.items[command[-1]].update(status="blocked", gate="scope")
             return json.dumps({})
         if command[:2] == ("note", "add"):
+            listed = (self.note_ref_policy or {}).get("prefixes", [])
+            if self.governs and not command[command.index("--ref") + 1].startswith(tuple(listed)):
+                raise PinaxProjectionError("Pinax command failed: no prefix the repository accepts")
             self.notes.append(
                 {
                     "item_id": command[2],
@@ -603,12 +691,14 @@ def test_the_projection_drives_only_the_released_commands_and_repeats_without_an
     projector.project((producer_scope(), consumer_scope()), repository=tmp_path)
 
     assert {command[0] for command in runner.commands} == {"init", "board", "add", "block", "note", "dep"}
+    assert [command for command in runner.calls if command not in runner.commands] == [("--help",)]
     assert {command for command in runner.commands if command[0] == "board"} == {("board", "--json")}
 
+    runner.calls.clear()
     runner.commands.clear()
     projector.project((producer_scope(), consumer_scope()), repository=tmp_path)
 
-    assert runner.commands == [("init", "--actor", ACTOR), *[("board", "--json")] * 4]
+    assert runner.calls == runner.commands == [("init", "--actor", ACTOR), *[("board", "--json")] * 4]
 
 
 def test_a_package_the_use_case_has_not_approved_is_refused_before_any_command(tmp_path):
@@ -1189,3 +1279,406 @@ def test_one_approved_remedy_is_declared_once_under_a_use_case(tmp_path):
 
     with pytest.raises(PinaxProjectionError, match="declared once"):
         projector.project((scope,), repository=tmp_path)
+
+
+# --- Note-reference policy of the released command ---
+
+# A colon-separated list of further released Pinax executables to prove the
+# projection against, beside the one next to this interpreter and the one on
+# the search path.
+RELEASED_COMMANDS_VARIABLE = "EVORTHON_PINAX_COMMANDS"
+GOVERNING_HELP = re.compile(r"\{[a-z0-9,-]*\bpolicy\b[a-z0-9,-]*\}")
+
+
+def released_commands() -> dict[str, str]:
+    """Every distinct released Pinax executable at hand, by whether it governs note references."""
+    declared = [entry for entry in os.environ.get(RELEASED_COMMANDS_VARIABLE, "").split(os.pathsep) if entry]
+    for entry in declared:
+        if not Path(entry).is_file():
+            raise AssertionError(f"{RELEASED_COMMANDS_VARIABLE} names no executable: {entry}")
+    candidates = [*declared, str(Path(sys.executable).parent / "pinax"), shutil.which("pinax")]
+    found: dict[str, str] = {}
+    seen: set[Path] = set()
+    for candidate in candidates:
+        if candidate is None or not Path(candidate).is_file():
+            continue
+        resolved = Path(candidate).resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        completed = subprocess.run(
+            [candidate, "--help"], capture_output=True, check=True, text=True
+        )
+        kind = "current" if GOVERNING_HELP.search(completed.stdout) else "floor"
+        found.setdefault(kind, candidate)
+    return found
+
+
+RELEASED = released_commands()
+
+
+def released(kind: str) -> str:
+    command = RELEASED.get(kind)
+    if command is None or shutil.which("git") is None:
+        pytest.skip(
+            f"no released Pinax {kind} command is at hand; name one in {RELEASED_COMMANDS_VARIABLE}"
+        )
+    return command
+
+
+def released_projector(tmp_path: Path, kind: str):
+    command = released(kind)
+    repository = tmp_path / "delivery"
+    initialise_repository(repository)
+    return command, repository, PinaxContractProjector(SubprocessPinaxRunner(command), actor=ACTOR)
+
+
+def raw_pinax(command: str, repository: Path, *arguments: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [command, "--root", str(repository), *arguments],
+        cwd=repository,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+
+def note_refused(command: str, repository: Path, item_id: str, reference: str) -> bool:
+    completed = raw_pinax(
+        command, repository, "note", "add", item_id, "--ref", reference, "--actor", "outside@evorthon", "--json"
+    )
+    return completed.returncode != 0
+
+
+def test_the_current_release_refuses_the_projection_reference_form_without_a_listed_prefix(tmp_path):
+    command = released("current")
+    repository = tmp_path / "delivery"
+    initialise_repository(repository)
+    raw_pinax(command, repository, "init", "--actor", ACTOR).check_returncode()
+    item_id = add_item(command, repository, "an unmanaged item", actor=ACTOR)
+
+    assert note_refused(command, repository, item_id, f"{record_prefix(PRODUCER)}digest")
+    assert "note_ref_policy" not in board(command, repository)
+
+
+@pytest.mark.parametrize("kind", ("floor", "current"))
+def test_each_supported_release_carries_the_projection_and_repeats_without_an_event(tmp_path, kind):
+    command, repository, projector = released_projector(tmp_path, kind)
+    scopes = (producer_scope(), consumer_scope())
+
+    first = projector.project(scopes, repository=repository)
+    after_first = board(command, repository)
+    second = projector.project(scopes, repository=repository)
+
+    assert second == first
+    assert board(command, repository) == after_first
+    assert len(typed_edges(after_first)) == 14
+    for projected, scope in zip(first.use_cases, scopes):
+        digest = projection_digest(scope.readiness)
+        for _, item_id in projected.gap_items:
+            assert notes_by_item(after_first)[item_id]["ref"] == f"{record_prefix(projected.identity.use_case_id)}{digest}"
+    if kind == "current":
+        assert after_first["note_ref_policy"]["prefixes"] == [record_prefix(PRODUCER), record_prefix(CONSUMER)]
+    else:
+        assert "note_ref_policy" not in after_first
+
+
+@pytest.mark.parametrize("kind", ("floor", "current"))
+def test_each_supported_release_carries_a_remedy_note_under_its_own_record_prefix(tmp_path, kind):
+    command, repository, projector = released_projector(tmp_path, kind)
+
+    result = projector.project((remedy_scope(),), repository=repository)
+    state = board(command, repository)
+    remedy_item = result.use_cases[0].remedy_items[0][1]
+
+    assert notes_by_item(state)[remedy_item]["ref"].startswith(record_prefix(PRODUCER, "remediation"))
+    if kind == "current":
+        assert state["note_ref_policy"]["prefixes"] == [
+            record_prefix(PRODUCER),
+            record_prefix(PRODUCER, "remediation"),
+        ]
+    assert projector.project((remedy_scope(),), repository=repository) == result
+    assert board(command, repository) == state
+
+
+def test_the_current_release_keeps_an_unrelated_listed_prefix_and_still_refuses_undeclared_references(tmp_path):
+    command, repository, projector = released_projector(tmp_path, "current")
+    raw_pinax(command, repository, "init", "--actor", ACTOR).check_returncode()
+    run_pinax(
+        command, repository, "policy", "note-refs", "--prefix", UNRELATED_PREFIX, "--actor", "owner@evorthon", "--json"
+    )
+
+    result = projector.project((solo_scope(),), repository=repository)
+    state = board(command, repository)
+    gap_item = result.use_cases[0].gap_items[0][1]
+
+    assert state["note_ref_policy"]["prefixes"] == [UNRELATED_PREFIX, record_prefix(PRODUCER)]
+    for undeclared in (
+        f"{record_prefix(CONSUMER)}digest",
+        f"{record_prefix(PRODUCER, 'other')}digest",
+        f"koine://use-case/{PRODUCER}-sibling/readiness/digest",
+        LOGICAL_REFERENCE_SCHEME + "elsewhere/digest",
+        "custom" + chr(58) + "//anything",
+    ):
+        assert note_refused(command, repository, gap_item, undeclared), undeclared
+    assert board(command, repository) == state
+    assert projector.project((solo_scope(),), repository=repository) == result
+    assert board(command, repository) == state
+
+
+def test_the_current_release_policy_that_already_admits_the_references_is_not_rewritten(tmp_path):
+    command, repository, projector = released_projector(tmp_path, "current")
+    raw_pinax(command, repository, "init", "--actor", ACTOR).check_returncode()
+    run_pinax(
+        command, repository, "policy", "note-refs", "--prefix", "koine://use-case/", "--actor", "owner@evorthon", "--json"
+    )
+    listed = board(command, repository)["note_ref_policy"]
+
+    projector.project((solo_scope(),), repository=repository)
+
+    assert board(command, repository)["note_ref_policy"] == listed
+
+
+def test_the_current_release_lists_nothing_for_a_use_case_with_no_note_to_write(tmp_path):
+    command, repository, projector = released_projector(tmp_path, "current")
+
+    result = projector.project((solo_scope(index=satisfied_index()),), repository=repository)
+
+    assert result.use_cases[0].gap_items == ()
+    assert "note_ref_policy" not in board(command, repository)
+
+
+def test_the_current_release_policy_is_untouched_when_foreign_scope_or_a_foreign_edge_is_refused(tmp_path):
+    command, repository, projector = released_projector(tmp_path, "current")
+    raw_pinax(command, repository, "init", "--actor", ACTOR).check_returncode()
+    titles = solo_titles()
+    add_item(command, repository, titles["prefix"] + f"{PACKAGE_MARKER}unapproved | outside work", actor="outside@evorthon")
+    before = board(command, repository)
+
+    with pytest.raises(PinaxProjectionError, match="scope the use case does not declare"):
+        projector.project((solo_scope(),), repository=repository)
+    assert board(command, repository) == before
+    assert "note_ref_policy" not in before
+
+    edged = tmp_path / "edged"
+    initialise_repository(edged)
+    raw_pinax(command, edged, "init", "--actor", ACTOR).check_returncode()
+    parent = add_item(command, edged, titles["parent"], actor=ACTOR)
+    loop = add_item(command, edged, titles["iteration"], actor=ACTOR)
+    outside = add_item(command, edged, "outside the projected scope", actor="outside@evorthon")
+    for source, target, edge_type in ((parent, loop, "parent-child"), (outside, loop, "blocks")):
+        run_pinax(command, edged, "dep", "add", source, "--to", target, "--type", edge_type, "--actor", ACTOR, "--json")
+    before_edge = board(command, edged)
+
+    with pytest.raises(PinaxProjectionError, match="enlarges the projected scope"):
+        projector.project((solo_scope(),), repository=edged)
+    assert board(command, edged) == before_edge
+    assert "note_ref_policy" not in before_edge
+
+
+def test_a_governing_release_is_listed_exactly_the_record_prefixes_before_any_item_is_added(tmp_path):
+    runner = FakePinax(governs=True)
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    result = projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls[:6] == [
+        ("init", "--actor", ACTOR),
+        ("board", "--json"),
+        ("--help",),
+        ("policy", "note-refs", "--help"),
+        ("policy", "note-refs", "--prefix", record_prefix(PRODUCER), "--actor", ACTOR, "--json"),
+        ("board", "--json"),
+    ]
+    assert runner.calls[6][0] == "add"
+    assert [note["ref"] for note in runner.notes] == [
+        f"{record_prefix(PRODUCER)}{projection_digest(solo_scope().readiness)}"
+    ]
+    projected = deepcopy(runner.state)
+
+    runner.calls.clear()
+    assert projector.project((solo_scope(),), repository=tmp_path) == result
+    assert runner.calls == [("init", "--actor", ACTOR), *[("board", "--json")] * 4]
+    assert runner.state == projected
+    assert runner.policy_events == 1
+
+
+def test_a_governing_release_keeps_every_listed_prefix_and_adds_only_the_uncovered_ones(tmp_path):
+    runner = FakePinax(
+        governs=True,
+        note_ref_policy={"event_id": "owner", "prefixes": [UNRELATED_PREFIX, record_prefix(PRODUCER)]},
+    )
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    projector.project((remedy_scope(),), repository=tmp_path)
+
+    assert runner.note_ref_policy["prefixes"] == [
+        UNRELATED_PREFIX,
+        record_prefix(PRODUCER),
+        record_prefix(PRODUCER, "remediation"),
+    ]
+    assert runner.policy_events == 1
+
+
+def test_a_governing_release_whose_list_already_admits_the_references_is_only_asked_its_commands(tmp_path):
+    runner = FakePinax(governs=True, note_ref_policy={"event_id": "owner", "prefixes": ["koine://use-case/"]})
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    result = projector.project((remedy_scope(),), repository=tmp_path)
+
+    assert [command for command in runner.calls if command[0] in {"--help", "policy"}] == [
+        ("--help",),
+        ("policy", "note-refs", "--help"),
+    ]
+    assert runner.policy_events == 0
+    assert runner.note_ref_policy == {"event_id": "owner", "prefixes": ["koine://use-case/"]}
+    projected = deepcopy(runner.state)
+
+    runner.calls.clear()
+    assert projector.project((remedy_scope(),), repository=tmp_path) == result
+    assert not [command for command in runner.calls if command[0] in {"--help", "policy"}]
+    assert runner.state == projected
+    assert runner.policy_events == 0
+
+
+def test_a_reported_policy_already_covering_the_notes_is_refused_when_the_command_does_not_offer_it(tmp_path):
+    runner = FakePinax(note_ref_policy={"event_id": "owner", "prefixes": ["koine://use-case/"]})
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match="does not offer"):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls[-1] == ("--help",)
+    assert not [command for command in runner.commands if command[0] in {"add", "note", "dep", "block", "policy"}]
+    assert not runner.items and not runner.notes
+    assert runner.policy_events == 0
+    assert runner.note_ref_policy == {"event_id": "owner", "prefixes": ["koine://use-case/"]}
+
+
+def test_the_floor_release_is_asked_its_commands_and_given_no_policy(tmp_path):
+    runner = FakePinax()
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    projector.project((solo_scope(),), repository=tmp_path)
+
+    assert ("--help",) in runner.calls
+    assert not [command for command in runner.calls if command[0] == "policy"]
+    assert runner.note_ref_policy is None
+
+
+@pytest.mark.parametrize(
+    "policy",
+    (
+        "koine://use-case/",
+        {},
+        {"prefixes": "koine://use-case/"},
+        {"prefixes": []},
+        {"prefixes": [""]},
+        {"prefixes": [7]},
+        {"prefixes": [LOGICAL_REFERENCE_SCHEME + " use-case/"]},
+        {"prefixes": [UNRELATED_PREFIX, UNRELATED_PREFIX]},
+    ),
+)
+def test_a_malformed_note_reference_policy_is_refused_before_any_mutation(tmp_path, policy):
+    runner = FakePinax(governs=True)
+    runner.note_ref_policy = policy
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match="malformed note-reference policy"):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls == [("init", "--actor", ACTOR), ("board", "--json")]
+
+
+@pytest.mark.parametrize(
+    "help_text, note_refs_help, message",
+    (
+        ("Pinax - Git-native build tracker\n", NOTE_REFS_HELP, "one command list"),
+        (FLOOR_HELP + CURRENT_HELP, NOTE_REFS_HELP, "one command list"),
+        (FLOOR_HELP.replace(",dep,", ","), NOTE_REFS_HELP, "commands the projection composes"),
+        (CURRENT_HELP, NOTE_REFS_HELP.replace("--prefix", "--prefixes"), "note-reference options"),
+        (CURRENT_HELP, NOTE_REFS_HELP.replace("pinax policy note-refs", "pinax policy"), "note-reference options"),
+    ),
+)
+def test_an_ambiguous_command_surface_is_refused_before_any_mutation(tmp_path, help_text, note_refs_help, message):
+    runner = FakePinax(governs=True, help_text=help_text, note_refs_help=note_refs_help)
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match=message):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert not [command for command in runner.commands if command[0] in {"add", "note", "dep", "block"}]
+    assert runner.note_ref_policy is None
+
+
+def test_a_reported_policy_the_command_does_not_offer_is_refused(tmp_path):
+    runner = FakePinax(note_ref_policy={"event_id": "owner", "prefixes": [UNRELATED_PREFIX]})
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match="does not offer"):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls[-1] == ("--help",)
+
+
+@pytest.mark.parametrize("failing", (("--help",), ("policy", "note-refs", "--help"), ("policy", "note-refs", "--prefix")))
+def test_a_failed_discovery_or_policy_command_stops_the_projection(tmp_path, failing):
+    class Failing(FakePinax):
+        def run(self, arguments, *, repository):
+            if tuple(arguments)[: len(failing)] == failing:
+                self.record(tuple(arguments))
+                raise PinaxProjectionError("Pinax command failed: injected")
+            return super().run(arguments, repository=repository)
+
+    runner = Failing(governs=True)
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match="injected"):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls[-1][: len(failing)] == failing
+    assert not runner.items and not runner.notes
+    assert runner.note_ref_policy is None
+
+
+@pytest.mark.parametrize("readback", ("unrecorded", "failed", "malformed"))
+def test_a_policy_readback_that_does_not_show_the_set_list_stops_the_projection(tmp_path, readback):
+    class Readback(FakePinax):
+        def run(self, arguments, *, repository):
+            command = tuple(arguments)
+            if command == ("board", "--json") and self.policy_events:
+                self.record(command)
+                if readback == "failed":
+                    raise PinaxProjectionError("Pinax command failed: injected readback")
+                state = self.state
+                state["note_ref_policy"] = (
+                    {"prefixes": [UNRELATED_PREFIX]} if readback == "unrecorded" else {"prefixes": [""]}
+                )
+                return json.dumps({"state": state})
+            return super().run(arguments, repository=repository)
+
+    runner = Readback(governs=True)
+    projector = PinaxContractProjector(runner, actor=ACTOR)
+
+    with pytest.raises(PinaxProjectionError, match="did not record|injected readback|malformed"):
+        projector.project((solo_scope(),), repository=tmp_path)
+
+    assert runner.calls[-1] == ("board", "--json")
+    assert not runner.items and not runner.notes
+
+
+def test_a_governing_release_asks_nothing_when_foreign_scope_or_a_foreign_edge_is_refused(tmp_path):
+    titles = solo_titles()
+    foreign = FakePinax(governs=True)
+    foreign.add(titles["prefix"] + f"{PACKAGE_MARKER}unapproved | outside work")
+    edged = FakePinax(governs=True)
+    parent = edged.add(titles["parent"])
+    loop = edged.add(titles["iteration"])
+    outside = edged.add("outside the projected scope")
+    edged.edges = {"parent-child": [[parent, loop]], "blocks": [[outside, loop]]}
+
+    for runner, message in ((foreign, "does not declare"), (edged, "enlarges")):
+        with pytest.raises(PinaxProjectionError, match=message):
+            PinaxContractProjector(runner, actor=ACTOR).project((solo_scope(),), repository=tmp_path)
+        assert runner.calls == [("init", "--actor", ACTOR), ("board", "--json")]
+        assert runner.note_ref_policy is None

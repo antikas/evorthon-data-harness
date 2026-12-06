@@ -4,7 +4,7 @@ Evorthon Data Harness connects to separately released packages for work tracking
 
 ## Version requirements
 
-`pyproject.toml` defines the supported dependency ranges. Each delivery dependency has a minimum version and no upper bound. The minimum is the first published version with an interface Evorthon Data Harness uses; it increases when the product uses a newer interface.
+`pyproject.toml` defines the supported dependency ranges. Each delivery dependency has a minimum version and no upper bound. The minimum is the first published version with an interface Evorthon Data Harness uses or a supported security floor; it increases when either requirement needs it.
 
 The [adapter contracts](../adapters/) describe capabilities and commands. Version requirements belong in the package metadata, so the contracts do not repeat them.
 
@@ -24,4 +24,4 @@ Environment-specific ingestion is supplied through the adopting team's verificat
 
 `uv.lock` records the exact versions resolved for a build. The minimum supported versions remain in `pyproject.toml`.
 
-When refreshing the lock, resolve the delivery dependencies, run the locked clean-install and adapter-contract checks, and compare the adapter contracts with the resolved interfaces. Keep minimum versions tied to interfaces the product uses, with no upper bounds.
+When refreshing the lock, resolve the delivery dependencies, run the locked clean-install and adapter-contract checks, and compare the adapter contracts with the resolved interfaces. Keep minimum versions tied to interfaces the product uses or supported security floors, with no upper bounds.

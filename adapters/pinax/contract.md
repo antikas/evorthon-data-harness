@@ -48,8 +48,8 @@ note is written once. A later reading appears in the report.
 ## Repeated projection
 
 Re-projection is idempotent while the already projected graph is still the exact
-declared scope: it adds no item, edge or note and changes no state. Pinax gate
-resolution afterwards is left untouched.
+declared scope: it adds no item, edge, note or note-reference policy and
+changes no state. Pinax gate resolution afterwards is left untouched.
 
 Re-projection reports, without changing anything, every open gap item whose fact
 the current reading no longer states, and every open gap item whose kind,
@@ -58,8 +58,10 @@ such an item is a tracker decision, not the projection's.
 
 ## Integrity refusals
 
-The projection refuses only integrity failures, and every refusal about the
-declared scope happens before the first tracker command:
+The projection refuses only integrity failures. Every refusal about the
+declared scope's own records happens before the first tracker command, and
+every refusal about the tracker's existing scope or graph happens before any
+policy change, item, edge or note:
 
 - an item in the managed namespace that the use case does not declare and that
   the projection did not write as a gap;
@@ -68,22 +70,56 @@ declared scope happens before the first tracker command:
   does not have, or a consumed product the two records do not agree on;
 - a machine route in a reference or a caption, a caption over the tracker cap,
   or a gap kind the projection has no wording for;
-- an actor handle that is not a role and a host.
+- an actor handle that is not a role and a host;
+- a note-reference policy the board reports in any other shape than a
+  non-empty list of distinct prefixes without whitespace, help that does not
+  state one command list naming every command below, a policy command without
+  the options below, or a board that reports a policy the command does not
+  offer.
+
+A failed command, including a failed policy change or policy read-back, stops
+the projection. It never continues as if the Pinax version had no policy.
+
+## Note-reference policy
+
+A Pinax version that lists `policy` among its commands accepts a note
+reference only under a prefix the repository lists. Before it adds any item,
+the projection reads that list from the board. Where a note is still to be written and no
+listed prefix already starts it, the projection sets the list to every prefix
+already listed followed by the record prefixes it needs, then reads the list
+back and stops unless the board reports exactly that list. A record prefix is
+one use case's record root with its trailing delimiter, such as
+`koine://use-case/<use case>/readiness/`; only use cases in the projection that
+still have a note to write are listed. The projection never lists a scheme
+alone, an empty prefix, or a prefix for another use case or record. A list
+that already admits every needed reference is left as it is, and a repeated
+projection with nothing to write asks nothing about policy. A Pinax version
+that does not list `policy` accepts the `koine://` form as it is and is given
+no policy.
 
 ## Commands
 
-These six are the whole command surface the projection composes.
+These are the whole command surface the projection composes.
 
+- `--help` lists the Pinax version's commands. The projection reads it only
+  when a note is still to be written, to learn whether that version governs
+  note references.
 - `init` creates the tracker in a repository.
-- `board --json` reads the folded board state: the items, the typed edges and
-  the notes. It is the only way Evorthon reads the tracker.
+- `board --json` reads the folded board state: the items, the typed edges,
+  the notes and any `note_ref_policy` prefix list. It is the only way Evorthon
+  reads tracker state.
 - `add` creates an item.
 - `block --gate scope` records an item as blocked while a gate the projection
   declares is not yet recorded, so a half-built graph never reads as ready.
-- `note add` attaches a note to an item. Its `--ref` must start with `koine://`,
-  `~/knowledge/`, `projects/` or `docs/`, and a caption is at most 200
-  characters. Evorthon emits only the `koine://` form, so no environment route
-  reaches the tracker.
+- `note add` attaches a note to an item with a `--ref` and a caption of at most
+  200 characters. Evorthon emits only the `koine://use-case/` form, so no
+  environment route reaches the tracker. Which references a repository accepts
+  is the Pinax version's rule, not this contract's; a version that governs
+  them accepts this form only under a listed prefix.
+- `policy note-refs --prefix ... --actor --json`, on a Pinax version that lists
+  `policy`, replaces the repository's list of accepted note-reference
+  prefixes. `policy note-refs --help` confirms those options before it is
+  used.
 - `dep add --type` records a typed edge between two items.
 
 ## Commands for board users

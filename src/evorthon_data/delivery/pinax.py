@@ -122,6 +122,23 @@ REFERENCE_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 # An actor handle is a role and a host.
 ACTOR_HANDLE = re.compile(r"[!-?A-~]+@[!-?A-~]+")
 
+# The public command surface a Pinax version offers is read from its own help.
+# The commands this projection composes must all be listed; a version that also
+# lists the policy command governs which note references a repository accepts,
+# and one that does not accepts this projection's reference form as it is.
+HELP_OPTION = "--help"
+PROJECTION_COMMANDS = frozenset({"init", "board", "add", "block", "note", "dep"})
+POLICY_COMMAND = "policy"
+NOTE_REFS_COMMAND = "note-refs"
+NOTE_REFS_USAGE = f"usage: pinax {POLICY_COMMAND} {NOTE_REFS_COMMAND} "
+NOTE_REFS_OPTIONS = ("--prefix", "--actor", "--json")
+COMMAND_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-")
+# The folded policy the board reports, and the prefix list inside it. The set
+# command replaces the whole list, so every prefix already present is carried
+# into the list this projection writes.
+NOTE_REF_POLICY = "note_ref_policy"
+NOTE_REF_PREFIXES = "prefixes"
+
 
 class PinaxProjectionError(ValueError):
     """Raised when approved use-case scope cannot be projected safely."""
@@ -451,6 +468,11 @@ def _remedy_caption(outcome: RemediationOutcome) -> str:
     )
 
 
+def _record_note_prefix(managed_note_prefix: str, remainder: str) -> str:
+    """The reference prefix every note read from one record kind of one use case carries."""
+    return f"{managed_note_prefix}{remainder}/"
+
+
 def _reject_reserved_remainder(remainder: str, label: str) -> None:
     if remainder == PARENT_REMAINDER or remainder.startswith(WORK_MARKERS):
         raise PinaxProjectionError(f"{label} uses a title the projection reserves")
@@ -475,7 +497,7 @@ def _read_scope(scope: object) -> _ReadScope:
     )
     prefix = identity.title_prefix
     managed_note_prefix = f"{NOTE_SCHEME}{_reference_segment(use_case_id, 'a use case identifier')}/"
-    note_prefix = f"{managed_note_prefix}{READINESS_NOTE_REMAINDER}/"
+    note_prefix = _record_note_prefix(managed_note_prefix, READINESS_NOTE_REMAINDER)
     reference = (
         f"{note_prefix}{_reference_segment(projection_digest(readiness), 'a projection digest')}"
     )
@@ -486,7 +508,7 @@ def _read_scope(scope: object) -> _ReadScope:
     iterations = _read_iterations(scope, segment_sources, prefix)
     gaps = _read_gaps(readiness, segment_sources, prefix, reference)
     remedies = _read_remedies(
-        scope, iterations, prefix, f"{managed_note_prefix}{REMEDIATION_NOTE_REMAINDER}/"
+        scope, iterations, prefix, _record_note_prefix(managed_note_prefix, REMEDIATION_NOTE_REMAINDER)
     )
     consumed = tuple(
         (
@@ -752,6 +774,7 @@ class PinaxContractProjector:
         self._reject_scope_edge_drift(
             initial, read, titles, set(item_ids.values()), _bind_edges(title_edges, item_ids)
         )
+        self._admit_note_references(initial, read, item_ids, repository)
 
         for title in sorted(titles - set(item_ids)):
             item_ids[title] = self._add(title, repository)
@@ -897,6 +920,79 @@ class PinaxContractProjector:
             if matches:
                 resolved[title] = matches[0]
         return resolved
+
+    def _pending_note_prefixes(
+        self, state: dict[str, Any], read: Sequence[_ReadScope], item_ids: Mapping[str, str]
+    ) -> tuple[str, ...]:
+        """The reference prefixes of the notes this projection is still to write."""
+        pending: set[str] = set()
+        for scope in read:
+            written = self._managed_captions(state, scope, item_ids)
+            for title, _, _, remainder in scope.noted:
+                item_id = item_ids.get(title)
+                if item_id is None or not written.get((item_id, remainder)):
+                    pending.add(_record_note_prefix(scope.managed_note_prefix, remainder))
+        return tuple(sorted(pending))
+
+    def _admit_note_references(
+        self,
+        state: dict[str, Any],
+        read: Sequence[_ReadScope],
+        item_ids: Mapping[str, str],
+        repository: Path,
+    ) -> None:
+        """Let the tracker accept exactly the note references this projection writes.
+
+        A Pinax version that governs note references accepts none of this form
+        until the repository lists a prefix for it. The prefixes added are the record
+        prefixes of the declared use cases with notes still to write; every
+        prefix already listed is kept, and a list that already covers them is
+        not rewritten. A reported list is trusted only once the command shows it
+        offers the policy, so a covering list never bypasses that check.
+        """
+        needed = self._pending_note_prefixes(state, read, item_ids)
+        if not needed:
+            return
+        existing = _note_reference_prefixes(state)
+        if not self._governs_note_references(repository):
+            if existing is not None:
+                raise PinaxProjectionError(
+                    "Pinax reports a note-reference policy its public command does not offer"
+                )
+            return
+        if existing is not None and _uncovered(needed, existing) == ():
+            return
+        prefixes = (*(existing or ()), *_uncovered(needed, existing or ()))
+        self._json(
+            (
+                POLICY_COMMAND,
+                NOTE_REFS_COMMAND,
+                *(part for prefix in prefixes for part in ("--prefix", prefix)),
+                "--actor",
+                self._actor,
+                "--json",
+            ),
+            repository,
+        )
+        if _note_reference_prefixes(self._board(repository)) != prefixes:
+            raise PinaxProjectionError(
+                "Pinax did not record the note-reference policy the projection set"
+            )
+
+    def _governs_note_references(self, repository: Path) -> bool:
+        """Read from the public help whether this Pinax version governs note references."""
+        listed = _command_choices(self._run((HELP_OPTION,), repository))
+        if not PROJECTION_COMMANDS <= listed:
+            raise PinaxProjectionError("Pinax help does not list the commands the projection composes")
+        if POLICY_COMMAND not in listed:
+            return False
+        usage = self._run((POLICY_COMMAND, NOTE_REFS_COMMAND, HELP_OPTION), repository)
+        offered = set(usage.replace("[", " ").replace("]", " ").split())
+        if not usage.startswith(NOTE_REFS_USAGE) or not offered >= set(NOTE_REFS_OPTIONS):
+            raise PinaxProjectionError(
+                "Pinax offers a policy command without the note-reference options the projection needs"
+            )
+        return True
 
     def _add(self, title: str, repository: Path) -> str:
         payload = self._json(
@@ -1138,6 +1234,46 @@ class PinaxContractProjector:
                         )
                     )
         return tuple(sorted(stale, key=lambda entry: (entry.use_case_id, entry.item_id, entry.reason)))
+
+
+def _command_choices(help_text: str) -> frozenset[str]:
+    """The one command list a help text offers, refusing none or a disagreeing pair."""
+    found: set[frozenset[str]] = set()
+    rest = help_text
+    while "{" in rest:
+        group, closed, rest = rest.partition("{")[2].partition("}")
+        names = group.split(",")
+        if closed and len(names) > 1 and all(name and set(name) <= COMMAND_CHARACTERS for name in names):
+            found.add(frozenset(names))
+    if len(found) != 1:
+        raise PinaxProjectionError("Pinax help does not state one command list")
+    return next(iter(found))
+
+
+def _note_reference_prefixes(state: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The note-reference prefixes the board reports, or None where it reports no policy."""
+    if NOTE_REF_POLICY not in state:
+        return None
+    policy = state[NOTE_REF_POLICY]
+    prefixes = policy.get(NOTE_REF_PREFIXES) if isinstance(policy, dict) else None
+    if (
+        not isinstance(prefixes, list)
+        or not prefixes
+        or len(set(map(str, prefixes))) != len(prefixes)
+        or not all(
+            isinstance(prefix, str) and prefix and not any(c.isspace() for c in prefix)
+            for prefix in prefixes
+        )
+    ):
+        raise PinaxProjectionError("Pinax board reports a malformed note-reference policy")
+    return tuple(prefixes)
+
+
+def _uncovered(needed: Sequence[str], existing: Sequence[str]) -> tuple[str, ...]:
+    """The needed prefixes no listed prefix already admits."""
+    return tuple(
+        prefix for prefix in needed if not any(prefix.startswith(listed) for listed in existing)
+    )
 
 
 def _typed_edge_set(state: dict[str, Any]) -> set[tuple[str, str, str]]:
