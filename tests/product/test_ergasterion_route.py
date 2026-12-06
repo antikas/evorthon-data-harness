@@ -196,7 +196,7 @@ class FakeErgasterionRunner:
         (declarations / "orders_summary.yml").write_text("# scaffold seed\n", encoding="utf-8")
 
 
-CAPABILITIES = {"ergasterion-factory": {"installed": True, "version": "0.6.1"}}
+CAPABILITIES = {"ergasterion-factory": {"installed": True, "version": "0.6.2"}}
 CANONICALISATION = CanonicalisationDeclaration(
     canonicalisation_id="risk-canonicalisation",
     version="v1",

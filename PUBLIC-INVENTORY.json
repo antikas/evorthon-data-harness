@@ -142,7 +142,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "ec947780aaa4b38fcdfa17d149d3304b1b5716893cd5223386718d348ff4e6b0"
+      "sha256": "263050732f5e5af1bddb24460abbc3388e56ec17b495e193379b16156f732a38"
     },
     {
       "path": ".github/workflows/release.yml",
@@ -202,7 +202,7 @@
     },
     {
       "path": "adapters/pinax/contract.md",
-      "sha256": "d0eeb5f148c08eea71f377843ed448ecdc8e0aca516951d3b15604b98f6e631a"
+      "sha256": "81b2dd261b5a8663e9fc06c447a55de3f9304c2c1603dc786fcbef55258437c7"
     },
     {
       "path": "context/INDEX.md",
@@ -246,7 +246,7 @@
     },
     {
       "path": "docs/dependency-contracts.md",
-      "sha256": "eb1685f98d5ee5eeca5f938b111b77400016c3e01d37cdf32e7a245921e0b7ab"
+      "sha256": "9df6dc8bbe178d422478e1cdeb63f1e3845670771d98e1d1a2bed055529416a7"
     },
     {
       "path": "docs/product/INDEX.md",
@@ -514,7 +514,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "522437b400d33e89b9b7d408592c123d4529d15a24eb5574b0bd147ac2f9509a"
+      "sha256": "ac566221088005c773b7320c92750cf492c83d80fb420239d389315490b0a811"
     },
     {
       "path": "scripts/check_public_candidate.py",
@@ -570,7 +570,7 @@
     },
     {
       "path": "src/evorthon_data/delivery/pinax.py",
-      "sha256": "d8ac63c0a6c80aa575af21fcdeb3590b48a9515aa87cf89570072ed6d5399be6"
+      "sha256": "48a9a72f1f8f90e52088ccdbb0a9caaf129e866856ebe9a832d33669da31ebbe"
     },
     {
       "path": "src/evorthon_data/dependencies.py",
@@ -1138,7 +1138,7 @@
     },
     {
       "path": "tests/packaging/test_wheel_dependencies.py",
-      "sha256": "1021a0c4e9aa7684550454183522b444341fc1756bbe5600a8c12fabb16a6ad8"
+      "sha256": "1a2577245d539bc7fe0036bcd6a616768a43cdd954cbd5b28ff514a4be41e295"
     },
     {
       "path": "tests/product/declaration_draft_support.py",
@@ -1178,7 +1178,7 @@
     },
     {
       "path": "tests/product/test_deep_harness.py",
-      "sha256": "4066beb77b0278eff390fc83a6069350596937da5239828686bbd4fd8a1d4c50"
+      "sha256": "e3bea76c226cdda034525a60905dc730943f3b3e5da559fc29272cfd4fadfb55"
     },
     {
       "path": "tests/product/test_dependencies_diagnose.py",
@@ -1190,7 +1190,7 @@
     },
     {
       "path": "tests/product/test_ergasterion_route.py",
-      "sha256": "8af5726aad814bec3b9d463eec2609418dfe59d8d502c462ecb418caeec6e77b"
+      "sha256": "e08d80bedf7a7e07f1f583fd9d22e39ea79f468671903931052480f53976cccd"
     },
     {
       "path": "tests/product/test_ergasterion_route_live.py",
@@ -1214,7 +1214,7 @@
     },
     {
       "path": "tests/product/test_pinax_projection.py",
-      "sha256": "047597c6e79c3fca4558d009fe40a0733511de9ba56be76813d42a5165901530"
+      "sha256": "e07b4128b93b35909ab404b1dcefb819409d31cac43a223eb780049170295134"
     },
     {
       "path": "tests/product/test_proof_customer_service.py",
@@ -1318,12 +1318,12 @@
     },
     {
       "path": "uv.lock",
-      "sha256": "35e25947de804deb45304334c3f231c3a0566711206c29fbf25d2316ad5ab2e3"
+      "sha256": "1f626d8b413b2e7898ec5b3f3fb59f41758b89dd1c249a9dda8b2a28b9de26aa"
     }
   ],
   "inventory_self_exclusion": "The inventory is listed but excluded from its own file digest and tree digest.",
   "provisional": false,
   "schema": "evorthon.public-inventory.v2",
   "source_commit": "unknown",
-  "tree_digest": "7991321f3ef7fdd21156ece56d3476310afc7fc39b5b82f495baff32c97ce3ab"
+  "tree_digest": "eca7219e6ce08bab3977a034584275b79919d84e24299e5c8decd47b1e6d1249"
 }

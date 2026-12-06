@@ -9,13 +9,10 @@ from packaging.version import Version
 
 
 ROOT = Path(__file__).parents[2]
-# Each floor is the first published version of a delivery distribution that
-# carries an interface Evorthon calls. A floor rises only when the code starts
-# calling a newer interface. No delivery distribution carries an upper bound.
 DELIVERY_FLOORS = {
     "pinax-tracker": "0.1.3",
     "autobuild-factory": "0.5.0",
-    "ergasterion-factory": "0.6.1",
+    "ergasterion-factory": "0.6.2",
 }
 DELIVERY_DISTRIBUTIONS = tuple(DELIVERY_FLOORS)
 TEST_DISTRIBUTIONS = ("pytest", "pytest-timeout")

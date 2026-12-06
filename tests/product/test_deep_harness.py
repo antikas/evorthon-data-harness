@@ -53,7 +53,7 @@ LANE = loaded(LANE_RUNNER, "evorthon_lane_runner_definition")
 
 COMMIT = "a" * 40
 WHEEL_DIGEST = "b" * 64
-LOCKED = {"pinax-tracker": "0.1.3", "autobuild-factory": "0.5.0", "ergasterion-factory": "0.6.1"}
+LOCKED = {"pinax-tracker": "0.1.3", "autobuild-factory": "0.5.0", "ergasterion-factory": "0.6.2"}
 CASE_FIXTURES = ROOT / DEEP.CASE_MATERIAL
 COMMAND_SUFFIX = ".exe" if os.name == "nt" else ""
 DELIVERY_NAMES = sorted(DEEP.DELIVERY_COMMANDS.values())
@@ -437,7 +437,7 @@ def test_the_locked_delivery_versions_are_read_from_the_export_the_phase_install
         "    --hash=sha256:" + "0" * 64 + "\n"
         f"autobuild_factory==0.5.0 ; python_full_version >= '3.11' {continuation}\n"
         "    --hash=sha256:" + "1" * 64 + "\n"
-        "ergasterion-factory==0.6.1\n"
+        "ergasterion-factory==0.6.2\n"
         "packaging==24.0\n"
     )
 
@@ -487,6 +487,100 @@ def test_a_phase_child_looks_commands_up_inside_the_fresh_environment_only(tmp_p
     assert str(uv.parent.resolve()) not in child["PATH"].split(os.pathsep)
     assert str(uv.parent.resolve()) in harness["PATH"].split(os.pathsep)
     assert "PYTHONPATH" not in harness and harness["PYTHONNOUSERSITE"] == "1"
+
+
+LINUX_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="a Linux virtual environment links its interpreter to a shared runtime"
+)
+
+
+def linux_environment(tmp_path: Path) -> tuple[Path, Path]:
+    """A Linux virtual environment whose interpreter links to a shared runtime.
+
+    The runtime's own bin directory holds a same-named product command, as a
+    workstation's shared runtime may, so a lookup that followed the
+    interpreter link would find one there.
+    """
+    runtime = plant(tmp_path / "shared-runtime" / "bin", "python3.11", DEEP.PRODUCT_COMMAND)
+    environment = plant(tmp_path / "base-environment" / "bin")
+    (environment / "python").symlink_to(runtime / "python3.11")
+    return environment / "python", runtime
+
+
+@LINUX_ONLY
+def test_a_linked_linux_interpreter_keeps_the_fresh_environment_command_namespace(tmp_path: Path):
+    python, runtime = linux_environment(tmp_path)
+    plant(python.parent, DEEP.PRODUCT_COMMAND)
+    child = DEEP.phase_command_environment(python)
+
+    resolved = DEEP.fresh_environment_executable(DEEP.PRODUCT_COMMAND, python, child["PATH"])
+
+    assert python.is_symlink() and python.resolve().parent == runtime.resolve()
+    assert DEEP.environment_executable_directory(python) == python.parent.resolve()
+    assert DEEP.environment_root(python) == python.parent.parent.resolve()
+    assert child["PATH"].split(os.pathsep) == [
+        str(python.parent.resolve()),
+        str(python.parent.parent.resolve()),
+    ]
+    assert Path(resolved) == (python.parent / DEEP.PRODUCT_COMMAND).resolve()
+
+
+@LINUX_ONLY
+def test_a_linked_linux_interpreter_refuses_a_command_only_the_shared_runtime_holds(tmp_path: Path):
+    python, runtime = linux_environment(tmp_path)
+    child = DEEP.phase_command_environment(python)
+
+    with pytest.raises(RuntimeError, match="required executable is unavailable: " + DEEP.PRODUCT_COMMAND):
+        DEEP.fresh_environment_executable(DEEP.PRODUCT_COMMAND, python, child["PATH"])
+    assert shutil.which(DEEP.PRODUCT_COMMAND, path=str(runtime)) is not None
+
+
+@LINUX_ONLY
+def test_a_linked_linux_interpreter_refuses_an_entry_point_linking_out_of_the_environment(
+    tmp_path: Path,
+):
+    python, runtime = linux_environment(tmp_path)
+    (python.parent / DEEP.PRODUCT_COMMAND).symlink_to(runtime / DEEP.PRODUCT_COMMAND)
+    child = DEEP.phase_command_environment(python)
+
+    with pytest.raises(RuntimeError, match="installed command resolves outside the fresh environment"):
+        DEEP.fresh_environment_executable(DEEP.PRODUCT_COMMAND, python, child["PATH"])
+
+
+@LINUX_ONLY
+def test_a_linked_linux_interpreter_runs_its_phase_against_the_fresh_environment(tmp_path: Path):
+    """The probe directory and the foreign-module rule take the same environment."""
+    python, runtime = linux_environment(tmp_path)
+    plant(python.parent, DEEP.PRODUCT_COMMAND)
+    working = tmp_path / "base-working-directory"
+    working.mkdir()
+    environment = python.parent.parent
+    origin = installed_origin(
+        working,
+        **{
+            "module location": str(environment / "lib" / "site-packages" / "evorthon_data" / "__init__.py"),
+            DEEP.DELIVERY_COMMAND_DIRECTORY: str(python.parent),
+        },
+    )
+    origin["delivery commands"] = discoverable(python.parent)
+    installation = FakeInstallation(working, origin=origin, capabilities=reported(False))
+    child = DEEP.phase_command_environment(python)
+
+    record = DEEP.run_phase(
+        phase(DEEP.BASE_PHASE),
+        DEEP.bound_phase_record(phase(DEEP.BASE_PHASE), COMMIT, WHEEL_DIGEST),
+        runner=installation.run,
+        resolve=lambda name: DEEP.fresh_environment_executable(name, python, child["PATH"]),
+        python=python,
+        working_directory=working,
+        locked=LOCKED,
+    )
+
+    assert record["status"] == "green"
+    assert Path(record["origin"][DEEP.ENTRY_POINT_ORIGIN]).parent == python.parent.resolve()
+    probe = next(command for command, _ in installation.calls if "-c" in command)
+    assert repr(str(python.parent.resolve())) in probe[-1]
+    assert str(runtime) not in probe[-1]
 
 
 def test_the_phase_children_and_the_harness_children_take_the_environment_each_is_owed():
